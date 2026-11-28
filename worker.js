@@ -141,6 +141,7 @@ export default {
       if(url.pathname === '/api/gg/task' && req.method === 'POST') return await userGGTask(req, env, cors);
       if(url.pathname === '/api/channel/verify' && req.method === 'POST') return await userChannelVerify(req, env, cors);
       if(url.pathname === '/api/linkni/start' && req.method === 'POST') return await userLinkniStart(req, env, cors);
+      if(url.pathname === '/api/tagds/start' && req.method === 'POST') return await userTagdsStart(req, env, cors);
 
       const admin = await authAdmin(req, env);
       if(url.pathname.startsWith('/admin/') && !admin) return Response.json({error:'auth'}, {status:401, headers:cors});
@@ -257,6 +258,23 @@ async function userChannelVerify(req, env, cors){
   } catch(e) { return Response.json({error:'already'}, {status:409, headers:cors}); }
   await checkReferralActivation(env, uid);
   return Response.json({ok:true, amount: CHANNEL_REWARD}, {headers:cors});
+}
+
+// Remembers which TagDS block the user just opened, so the single TagDS postback can be matched to it
+async function userTagdsStart(req, env, cors){
+  const v = await authUser(req, env); if(!v) return Response.json({error:'auth'}, {status:401, headers:cors});
+  const uid = v.user.id;
+  const u = await env.DB.prepare(`SELECT banned FROM users WHERE telegram_id=?`).bind(uid).first();
+  if(!u) return Response.json({error:'no_user'}, {status:404, headers:cors});
+  if(u.banned) return Response.json({error:'banned'}, {status:403, headers:cors});
+  const { kind } = await req.json().catch(() => ({}));
+  const k = kind === 'micro' ? 'micro' : 'adwatch';
+  await env.DB.prepare(
+    `INSERT INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, network)
+     SELECT ?,?,?,0,'pending','TagDS'
+     WHERE (SELECT COUNT(*) FROM clicks WHERE telegram_id=? AND network='TagDS' AND created_at > datetime('now','-1 minute')) < 5`
+  ).bind('tgs_' + crypto.randomUUID(), uid, k, uid).run();
+  return Response.json({ok:true}, {headers:cors});
 }
 
 async function userLinkniStart(req, env, cors){
@@ -508,13 +526,22 @@ async function postback(req, env){
     const pick = (...keys) => { for (const k of keys) { if (data[k] !== undefined && data[k] !== '') return String(data[k]); } return ''; };
     const tuid = pick('userId', 'userid', 'user_id', 'telegram_id');
     const uniq = pick('eventId', 'event_id', 'txid', 'tx_id', 'transactionId', 'transaction_id', 'taskId', 'task_id', 'id').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
-    const type = pick('type');
+    let type = pick('type');
     if (!/^\d+$/.test(tuid)) { await log('tagds_bad_params:' + Object.keys(data).filter(k => k !== 'secret').join(',').slice(0, 70)); return new Response('ok'); }
-    if (type !== 'adwatch' && type !== 'micro') { await log('tagds_bad_type'); return new Response('ok'); }
     const tid = parseInt(tuid, 10);
     const tuser = await env.DB.prepare(`SELECT banned FROM users WHERE telegram_id=?`).bind(tid).first();
     if (!tuser) { await log('tagds_no_user'); return new Response('ok'); }
     if (tuser.banned) { await log('tagds_banned'); return new Response('ok'); }
+
+    // TagDS has one reward URL for both blocks. If ?type= is missing, use the block this user opened last.
+    if (type !== 'adwatch' && type !== 'micro') {
+      type = 'adwatch';
+      const st = await env.DB.prepare(`SELECT sub_id, offer_id FROM clicks WHERE telegram_id=? AND network='TagDS' AND status='pending' AND created_at > datetime('now','-15 minutes') ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(tid).first();
+      if (st) {
+        const used = await env.DB.prepare(`UPDATE clicks SET status='used', credited_at=datetime('now') WHERE sub_id=? AND status='pending'`).bind(st.sub_id).run();
+        if (used.meta && used.meta.changes === 1 && st.offer_id === 'micro') type = 'micro';
+      }
+    }
 
     if (type === 'adwatch') {
       const ref = uniq ? 'tgad_' + uniq : 'tgad_' + crypto.randomUUID();
