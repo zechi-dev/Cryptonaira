@@ -382,27 +382,31 @@ function render() {
 // TAGDS (ad-watch block and task block)
 // The server postback pays the reward; the app only starts the block and refreshes the balance.
 // ==========================================
-let tagdsAdObj = null, tagdsTaskObj = null, tagdsBusy = false;
+let tagdsAdObj = null, tagdsTaskObj = null;
+const tagdsBusy = { ad: false, task: false };
 function tagdsRun(kind) {
   const uid = (me && me.uid) ? me.uid : UID;
   if (!uid || uid === '0') return toast('Please wait for your ID to load');
-  if (typeof Tagds === 'undefined') return toast('Loading. Please try again in a moment.');
-  if (tagdsBusy) return;
-  tagdsBusy = true;
+  if (typeof Tagds === 'undefined') return toast('TagDS is not loaded. Close and reopen the app, then try again.');
+  if (tagdsBusy[kind]) return toast('Still loading. Please wait a moment.');
+  tagdsBusy[kind] = true;
+  // safety: never leave the button locked if TagDS does not answer
+  const unlock = () => { tagdsBusy[kind] = false; };
+  const timer = setTimeout(unlock, 30000);
+  const fail = e => { clearTimeout(timer); unlock(); toast('TagDS: ' + String((e && (e.message || e.reason || e.error)) || e || 'no answer').slice(0, 70)); };
   try {
     let ad;
     if (kind === 'ad') { if (!tagdsAdObj) tagdsAdObj = Tagds.init({ blockId: "blk_cn_adwatch" }); ad = tagdsAdObj; }
     else { if (!tagdsTaskObj) tagdsTaskObj = Tagds.init({ blockId: "blk_cn_microtask" }); ad = tagdsTaskObj; }
+    call('/api/tagds/start', { kind: kind === 'ad' ? 'adwatch' : 'micro' }); // tells the server which block was opened (not awaited, so the tap still opens the ad)
     ad.show().then((result) => {
       if (result && result.done) {
         toast(kind === 'ad' ? 'Ad watched! Your reward is on the way.' : 'Task submitted! Your reward is on the way.');
         setTimeout(() => { refresh(); }, 4000);
         setTimeout(() => { refresh(); }, 12000);
       } else { toast('Not completed.'); }
-    }).catch(e => {
-      toast('Nothing available right now. Try again soon.');
-    }).finally(() => { tagdsBusy = false; });
-  } catch (e) { tagdsBusy = false; toast('Could not start. Try again.'); }
+    }).catch(fail).finally(() => { clearTimeout(timer); unlock(); });
+  } catch (e) { fail(e); }
 }
 function tagdsWatch() { tagdsRun('ad'); }
 function tagdsTask() { tagdsRun('task'); }
@@ -423,6 +427,78 @@ function ggContinue() {
   try { localStorage.setItem('gg_info_' + UID, String(Date.now())); } catch (e) {}
   $('ggSheet').classList.remove('on');
   ggShowPanel();
+}
+
+// ==========================================
+// GOLDEN GOOSE (MTN / Airtel / Glo) + CHANNEL JOIN
+// The server picks the next unfinished offer, enforces 6 tasks a day and 5 minutes
+// between tasks, and pays through the postback (shown as Pending until the hold ends).
+// ==========================================
+let ggBusy = false;
+async function ggStart(net) {
+  if (ggBusy) return;
+  const uid = (me && me.uid) ? me.uid : UID;
+  if (!uid || uid === '0') return toast('Please wait for your ID to load');
+  ggBusy = true;
+  try {
+    toast('Finding a task...');
+    const r = await call('/api/gg/task', { network: net });
+    if (r.ok && r.url) {
+      if (tg && tg.openLink) { tg.openLink(r.url, { try_instant_view: false }); } else { window.open(r.url, '_blank'); }
+      toast('Task opened. Finish it, then come back. Your reward will show as Pending.');
+      setTimeout(() => { refresh(); }, 1500);
+    }
+    else if (r.error === 'limit') toast('You have used your 6 tasks today. Come back tomorrow');
+    else if (r.error === 'wait') { const s = r.seconds || 300; toast('Next task in ' + Math.floor(s / 60) + 'm ' + (s % 60) + 's'); }
+    else if (r.error === 'none') toast('No tasks left for this network right now');
+    else if (r.error === 'banned') toast('Your account cannot do tasks');
+    else toast('Could not load a task. Try again');
+  } finally { ggBusy = false; }
+}
+
+function joinChannel() {
+  const link = 'https://t.me/Cryptonairaofficialchannel';
+  if (tg && tg.openTelegramLink) { tg.openTelegramLink(link); }
+  else if (tg && tg.openLink) { tg.openLink(link); }
+  else { window.open(link, '_blank'); }
+}
+async function verifyChannel() {
+  const btn = $('chanVerifyBtn'); btn.disabled = true;
+  const r = await call('/api/channel/verify', {});
+  if (r.ok) toast('Verified! +' + N(r.amount));
+  else if (r.error === 'not_member') toast('Join the channel first, then tap verify');
+  else if (r.error === 'already') toast('You already claimed this reward');
+  else toast('Could not verify. Try again');
+  quietCredit = true;
+  try { await refresh(); } finally { quietCredit = false; btn.disabled = !!(me && me.channel_joined); }
+}
+
+// ==========================================
+// LINKNI MICRO TASKS (join channel / group / mini app)
+// The worker makes a one-time code for each attempt and pays when Linkni's webhook confirms it.
+// ==========================================
+let linkniBusy = false;
+async function linkniStart() {
+  if (linkniBusy) return;
+  const uid = (me && me.uid) ? me.uid : UID;
+  if (!uid || uid === '0') return toast('Please wait for your ID to load');
+  linkniBusy = true;
+  try {
+    toast('Finding a task...');
+    const r = await call('/api/linkni/start', {});
+    if (r.ok && r.url) {
+      if (tg && tg.openTelegramLink) { tg.openTelegramLink(r.url); }
+      else if (tg && tg.openLink) { tg.openLink(r.url); }
+      else { window.open(r.url, '_blank'); }
+      toast('Join what you are shown, then come back. Your reward arrives automatically.');
+      setTimeout(() => { refresh(); }, 8000);
+      setTimeout(() => { refresh(); }, 20000);
+    }
+    else if (r.error === 'limit') toast('You have used your 10 tasks today. Come back tomorrow');
+    else if (r.error === 'wait') { const s = r.seconds || 60; toast('Next task in ' + s + ' seconds'); }
+    else if (r.error === 'banned') toast('Your account cannot do tasks');
+    else toast('Could not load a task. Try again');
+  } finally { linkniBusy = false; }
 }
 
 // ==========================================
