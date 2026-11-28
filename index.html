@@ -397,14 +397,14 @@ function tagdsRun(kind) {
   try {
     let ad;
     if (kind === 'ad') { if (!tagdsAdObj) tagdsAdObj = Tagds.init({ blockId: "blk_cn_adwatch" }); ad = tagdsAdObj; }
-    else { if (!tagdsTaskObj) tagdsTaskObj = Tagds.init({ blockId: "blk_cn_microtask" }); ad = tagdsTaskObj; }
+    else { if (!tagdsTaskObj) tagdsTaskObj = Tagds.init({ blockId: "blk_cn_micro_task2" }); ad = tagdsTaskObj; }
     call('/api/tagds/start', { kind: kind === 'ad' ? 'adwatch' : 'micro' }); // tells the server which block was opened (not awaited, so the tap still opens the ad)
     ad.show().then((result) => {
       if (result && result.done) {
         toast(kind === 'ad' ? 'Ad watched! Your reward is on the way.' : 'Task submitted! Your reward is on the way.');
         setTimeout(() => { refresh(); }, 4000);
         setTimeout(() => { refresh(); }, 12000);
-      } else { console.log('TagDS result:', result); toast('Not completed. TagDS says: ' + String(JSON.stringify(result)).slice(0, 90)); }
+      } else { console.log('TagDS result:', result); const msg = 'TagDS says: ' + String(JSON.stringify(result)).slice(0, 400); if (tg && tg.showAlert) { try { tg.showAlert(msg); } catch (e) { toast(msg.slice(0, 120)); } } else { toast(msg.slice(0, 120)); } }
     }).catch(fail).finally(() => { clearTimeout(timer); unlock(); });
   } catch (e) { fail(e); }
 }
