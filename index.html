@@ -404,7 +404,7 @@ function tagdsRun(kind) {
         toast(kind === 'ad' ? 'Ad watched! Your reward is on the way.' : 'Task submitted! Your reward is on the way.');
         setTimeout(() => { refresh(); }, 4000);
         setTimeout(() => { refresh(); }, 12000);
-      } else { toast('Not completed.'); }
+      } else { console.log('TagDS result:', result); toast('Not completed. TagDS says: ' + String(JSON.stringify(result)).slice(0, 90)); }
     }).catch(fail).finally(() => { clearTimeout(timer); unlock(); });
   } catch (e) { fail(e); }
 }
