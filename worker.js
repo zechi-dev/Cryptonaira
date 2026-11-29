@@ -64,14 +64,13 @@ const LINKNI_DAILY_LIMIT = 10;    // paid tasks per user per UTC day
 const LINKNI_GAP_SECONDS = 60;    // minimum seconds between starting tasks
 const LINKNI_APP = 'https://t.me/linknibot/app';
 
-// TagDS: ad-watch block (paid straight away) and task block (held)
-const TAGDS_AD_REWARD = 0.5;          // naira per ad (test rate)
-const TAGDS_AD_DAILY_LIMIT = 100;     // ads paid per user per UTC day
-const TAGDS_AD_GAP_SECONDS = 15;      // minimum seconds between paid ads
-const TAGDS_TASK_REWARD = 10;         // naira per task
-const TAGDS_TASK_HOLD_DAYS = 7;       // days held before it reaches the balance
-const TAGDS_TASK_DAILY_LIMIT = 20;    // tasks paid per user per UTC day
-const TAGDS_TASK_GAP_SECONDS = 60;    // used only when TagDS sends no unique id
+// Ad waterfall: flat naira per ad, no daily limit. The short gaps only stop one view being paid twice.
+const TAGDS_AD_REWARD = 0.5;          // naira per TagDS ad
+const TAGDS_AD_GAP_SECONDS = 15;      // minimum seconds between paid TagDS ads
+const MONETAG_REWARD = 0.5;           // naira per Monetag view (flat)
+const MONETAG_POP_GAP_SECONDS = 15;   // minimum seconds between paid Monetag popup views
+const GIGA_AD_REWARD = 0.5;           // naira per Giga ad
+const GIGA_AD_GAP_SECONDS = 15;       // minimum seconds between paid Giga ads (its ad code cannot send a postback)
 // If Golden Goose sends one of these in `event`, the pending reward is cancelled
 const GG_CANCEL_EVENTS = ['reject','rejected','cancel','cancelled','canceled','declined','fraud','trash'];
 const GG_OFFERS = {
@@ -141,7 +140,7 @@ export default {
       if(url.pathname === '/api/gg/task' && req.method === 'POST') return await userGGTask(req, env, cors);
       if(url.pathname === '/api/channel/verify' && req.method === 'POST') return await userChannelVerify(req, env, cors);
       if(url.pathname === '/api/linkni/start' && req.method === 'POST') return await userLinkniStart(req, env, cors);
-      if(url.pathname === '/api/tagds/start' && req.method === 'POST') return await userTagdsStart(req, env, cors);
+      if(url.pathname === '/api/giga-ad' && req.method === 'POST') return await userGigaAd(req, env, cors);
 
       const admin = await authAdmin(req, env);
       if(url.pathname.startsWith('/admin/') && !admin) return Response.json({error:'auth'}, {status:401, headers:cors});
@@ -260,21 +259,21 @@ async function userChannelVerify(req, env, cors){
   return Response.json({ok:true, amount: CHANNEL_REWARD}, {headers:cors});
 }
 
-// Remembers which TagDS block the user just opened, so the single TagDS postback can be matched to it
-async function userTagdsStart(req, env, cors){
+// Giga's ad code cannot send a postback, so the app claims the reward here. No daily limit, only a short gap.
+async function userGigaAd(req, env, cors){
   const v = await authUser(req, env); if(!v) return Response.json({error:'auth'}, {status:401, headers:cors});
   const uid = v.user.id;
   const u = await env.DB.prepare(`SELECT banned FROM users WHERE telegram_id=?`).bind(uid).first();
   if(!u) return Response.json({error:'no_user'}, {status:404, headers:cors});
   if(u.banned) return Response.json({error:'banned'}, {status:403, headers:cors});
-  const { kind } = await req.json().catch(() => ({}));
-  const k = kind === 'micro' ? 'micro' : 'adwatch';
-  await env.DB.prepare(
-    `INSERT INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, network)
-     SELECT ?,?,?,0,'pending','TagDS'
-     WHERE (SELECT COUNT(*) FROM clicks WHERE telegram_id=? AND network='TagDS' AND created_at > datetime('now','-1 minute')) < 5`
-  ).bind('tgs_' + crypto.randomUUID(), uid, k, uid).run();
-  return Response.json({ok:true}, {headers:cors});
+  const ins = await env.DB.prepare(
+    `INSERT INTO ledger (owner_id,delta,reason,ref,network)
+     SELECT ?,?,?,?,?
+     WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE owner_id=? AND reason='giga_ad' AND created_at > datetime('now', ?))`
+  ).bind(uid, GIGA_AD_REWARD, 'giga_ad', 'gad_' + crypto.randomUUID(), 'Giga', uid, '-' + GIGA_AD_GAP_SECONDS + ' seconds').run();
+  if(!ins.meta || ins.meta.changes === 0) return Response.json({error:'cooldown'}, {status:429, headers:cors});
+  await env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+? WHERE telegram_id=?`).bind(GIGA_AD_REWARD, GIGA_AD_REWARD, uid).run();
+  return Response.json({ok:true, amount: GIGA_AD_REWARD}, {headers:cors});
 }
 
 async function userLinkniStart(req, env, cors){
@@ -517,7 +516,7 @@ async function postback(req, env){
     return new Response('ok');
   }
 
-  // TAGDS reward URL (GET with query values). ?type=adwatch or ?type=micro
+  // TAGDS reward URL (GET). Every call means one ad was watched.
   if (url.searchParams.get('network') === 'tagds') {
     const ts = env.TAGDS_POSTBACK_SECRET;
     if (!ts || url.searchParams.get('secret') !== ts) { await log('tagds_bad_secret'); return new Response('forbidden', {status:403}); }
@@ -526,54 +525,54 @@ async function postback(req, env){
     const pick = (...keys) => { for (const k of keys) { if (data[k] !== undefined && data[k] !== '') return String(data[k]); } return ''; };
     const tuid = pick('userId', 'userid', 'user_id', 'telegram_id');
     const uniq = pick('eventId', 'event_id', 'txid', 'tx_id', 'transactionId', 'transaction_id', 'taskId', 'task_id', 'id').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
-    let type = pick('type');
     if (!/^\d+$/.test(tuid)) { await log('tagds_bad_params:' + Object.keys(data).filter(k => k !== 'secret').join(',').slice(0, 70)); return new Response('ok'); }
     const tid = parseInt(tuid, 10);
     const tuser = await env.DB.prepare(`SELECT banned FROM users WHERE telegram_id=?`).bind(tid).first();
     if (!tuser) { await log('tagds_no_user'); return new Response('ok'); }
     if (tuser.banned) { await log('tagds_banned'); return new Response('ok'); }
-
-    // TagDS has one reward URL for both blocks. If ?type= is missing, use the block this user opened last.
-    if (type !== 'adwatch' && type !== 'micro') {
-      type = 'adwatch';
-      const st = await env.DB.prepare(`SELECT sub_id, offer_id FROM clicks WHERE telegram_id=? AND network='TagDS' AND status='pending' AND created_at > datetime('now','-15 minutes') ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(tid).first();
-      if (st) {
-        const used = await env.DB.prepare(`UPDATE clicks SET status='used', credited_at=datetime('now') WHERE sub_id=? AND status='pending'`).bind(st.sub_id).run();
-        if (used.meta && used.meta.changes === 1 && st.offer_id === 'micro') type = 'micro';
-      }
-    }
-
-    if (type === 'adwatch') {
-      const ref = uniq ? 'tgad_' + uniq : 'tgad_' + crypto.randomUUID();
-      let ins;
-      try {
-        ins = await env.DB.prepare(
-          `INSERT INTO ledger (owner_id,delta,reason,ref,network)
-           SELECT ?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM ledger WHERE owner_id=? AND reason='tagds_ad' AND created_at >= date('now')) < ?
-             AND NOT EXISTS (SELECT 1 FROM ledger WHERE owner_id=? AND reason='tagds_ad' AND created_at > datetime('now', ?))
-             AND NOT EXISTS (SELECT 1 FROM ledger WHERE reason='tagds_ad' AND ref=?)`
-        ).bind(tid, TAGDS_AD_REWARD, 'tagds_ad', ref, 'TagDS', tid, TAGDS_AD_DAILY_LIMIT, tid, '-' + TAGDS_AD_GAP_SECONDS + ' seconds', ref).run();
-      } catch (e) { await log('tagds_ad_error'); return new Response('ok'); }
-      if (!ins.meta || ins.meta.changes === 0) { await log('tagds_ad_skipped'); return new Response('ok'); }
-      await env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+? WHERE telegram_id=?`).bind(TAGDS_AD_REWARD, TAGDS_AD_REWARD, tid).run();
-      await log('tagds_ad_credited');
-      return new Response('ok');
-    }
-
-    // micro task: held for TAGDS_TASK_HOLD_DAYS
-    const ref = uniq ? 'tg_' + tid + '_' + uniq : 'tg_' + tid + '_' + crypto.randomUUID();
+    const ref = uniq ? 'tgad_' + uniq : 'tgad_' + crypto.randomUUID();
     let ins;
     try {
       ins = await env.DB.prepare(
-        `INSERT INTO holds (owner_id, amount, source, offer_code, ref, release_at, note)
-         SELECT ?,?,?,?,?, datetime('now', ?), ?
-         WHERE (SELECT COUNT(*) FROM holds WHERE owner_id=? AND source='tagds' AND created_at >= date('now')) < ?
-           AND (? = 1 OR NOT EXISTS (SELECT 1 FROM holds WHERE owner_id=? AND source='tagds' AND created_at > datetime('now', ?)))`
-      ).bind(tid, TAGDS_TASK_REWARD, 'tagds', 'micro', ref, '+' + TAGDS_TASK_HOLD_DAYS + ' days', uniq ? 'uid=' + uniq : 'no_unique_id', tid, TAGDS_TASK_DAILY_LIMIT, uniq ? 1 : 0, tid, '-' + TAGDS_TASK_GAP_SECONDS + ' seconds').run();
-    } catch (e) { await log('tagds_task_dup_or_error'); return new Response('ok'); }
-    if (!ins.meta || ins.meta.changes === 0) { await log('tagds_task_skipped'); return new Response('ok'); }
-    await log('tagds_task_held');
+        `INSERT INTO ledger (owner_id,delta,reason,ref,network)
+         SELECT ?,?,?,?,?
+         WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE owner_id=? AND reason='tagds_ad' AND created_at > datetime('now', ?))
+           AND NOT EXISTS (SELECT 1 FROM ledger WHERE reason='tagds_ad' AND ref=?)`
+      ).bind(tid, TAGDS_AD_REWARD, 'tagds_ad', ref, 'TagDS', tid, '-' + TAGDS_AD_GAP_SECONDS + ' seconds', ref).run();
+    } catch (e) { await log('tagds_ad_error'); return new Response('ok'); }
+    if (!ins.meta || ins.meta.changes === 0) { await log('tagds_ad_skipped'); return new Response('ok'); }
+    await env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+? WHERE telegram_id=?`).bind(TAGDS_AD_REWARD, TAGDS_AD_REWARD, tid).run();
+    await log('tagds_ad_credited');
+    return new Response('ok');
+  }
+
+  // CPALEAD offerwall postback (GET). The amount is already in naira (CPAlead account currency).
+  if (url.searchParams.get('network') === 'cpalead') {
+    const cs = env.CPALEAD_POSTBACK_SECRET;
+    const given = url.searchParams.get('secret') || url.searchParams.get('password') || '';
+    if (!cs || given !== cs) { await log('cpalead_bad_secret'); return new Response('forbidden', {status:403}); }
+    const subid = String(url.searchParams.get('subid') || '').trim();
+    const leadId = String(url.searchParams.get('lead_id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+    const cpay = parseFloat(url.searchParams.get('payout'));
+    if (!/^\d+$/.test(subid)) { await log('cpalead_bad_subid'); return new Response('ok'); }
+    if (!leadId) { await log('cpalead_missing_lead_id'); return new Response('bad', {status:400}); }
+    if (!Number.isFinite(cpay) || cpay <= 0) { await log('cpalead_bad_amount:' + String(url.searchParams.get('payout') || '').slice(0, 20)); return new Response('ok'); }
+    const cuid = parseInt(subid, 10);
+    const camount = parseFloat(cpay.toFixed(4));
+    const cuser = await env.DB.prepare(`SELECT 1 FROM users WHERE telegram_id=?`).bind(cuid).first();
+    if (!cuser) { await log('cpalead_no_user'); return new Response('ok'); }
+    const ckey = 'cpa_' + leadId;
+    const cseen = await env.DB.prepare(`SELECT 1 FROM clicks WHERE sub_id=? OR txid=?`).bind(ckey, ckey).first();
+    if (cseen) { await log('cpalead_dup'); return new Response('ok'); }
+    try {
+      await env.DB.batch([
+        env.DB.prepare(`INSERT INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, txid, network) VALUES (?,?,?,?,?,?,?)`).bind(ckey, cuid, String(url.searchParams.get('campaign_id') || 'CPAlead').slice(0, 40), camount, 'credited', ckey, 'CPAlead'),
+        env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+?, tasks_done=tasks_done+1 WHERE telegram_id=?`).bind(camount, camount, cuid),
+        env.DB.prepare(`INSERT INTO ledger (owner_id,delta,reason,ref,network) VALUES (?,?,?,?,?)`).bind(cuid, camount, 'offer_cpalead', ckey, 'CPAlead')
+      ]);
+    } catch (e) { await log('cpalead_db_error_or_dup'); return new Response('ok'); }
+    await checkReferralActivation(env, cuid);
+    await log('cpalead_credited');
     return new Response('ok');
   }
 
@@ -671,13 +670,17 @@ async function postback(req, env){
 
     const price = parseFloat(q.estimated_price);
     if (!Number.isFinite(price) || price <= 0) { await log('monetag_bad_amount'); return new Response('ok'); }
-    const amount = parseFloat((price * 1100).toFixed(4)); // 1100 rate
+    const amount = MONETAG_REWARD; // flat naira per view
 
     const user = await env.DB.prepare(`SELECT 1 FROM users WHERE telegram_id=?`).bind(telegramId).first();
     if (!user) { await log('monetag_no_user'); return new Response('ok'); }
 
     const seen = await env.DB.prepare(`SELECT 1 FROM clicks WHERE txid=?`).bind(q.ymid).first();
     if (seen) { await log('monetag_dup'); return new Response('ok'); }
+    if (String(q.ymid).includes('_pop_')) {
+      const recent = await env.DB.prepare(`SELECT 1 FROM ledger WHERE owner_id=? AND reason='offer_monetag' AND created_at > datetime('now', ?)`).bind(telegramId, '-' + MONETAG_POP_GAP_SECONDS + ' seconds').first();
+      if (recent) { await log('monetag_pop_gap'); return new Response('ok'); }
+    }
 
     try {
       // clicks insert goes first: if sub_id already exists it throws and the whole batch rolls back
