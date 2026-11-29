@@ -9,6 +9,8 @@
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://publisher.tagds.net/sdk/v1/tagds.js"></script>
+<script src='//libtl.com/sdk.js' data-zone='12253468' data-sdk='show_12253468'></script>
+<script src="https://ad.gigapub.tech/script?id=9193"></script>
 
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Instrument+Serif&display=swap">
 <style>
@@ -121,9 +123,11 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 
   <div class="card">
-    <b>Watch Ads</b>
-    <div class="meta" style="margin-bottom:12px;">Watch a short ad and earn &#8358;0.50 (test rate)</div>
-    <button class="btn" id="tagdsAdBtn" onclick="tagdsWatch()">Watch Ad</button>
+    <b>CPAlead Offers</b>
+    <div class="meta" style="margin-bottom:12px;">Complete offers and earn naira</div>
+    <div id="cpalead-container">
+        <div class="meta">Loading offers...</div>
+    </div>
   </div>
 
   <div class="card">
@@ -154,6 +158,13 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <button class="btn" id="chanVerifyBtn" onclick="verifyChannel()">I joined, verify</button>
   </div>
 
+  <div class="sec-title">Watch Ads</div>
+  <div class="card">
+    <b>Watch Ads</b>
+    <div class="meta" style="margin-bottom:12px;">Watch a short ad and earn &#8358;0.50. Watch as many as you like.</div>
+    <button class="btn" id="adsBtn" onclick="watchAd()">Watch Ad</button>
+  </div>
+
   <div class="sec-title">Micro Tasks</div>
   <div class="card">
     <b>Join &amp; Earn</b>
@@ -162,11 +173,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <button class="btn" id="linkniBtn" onclick="linkniStart()">Start Task</button>
   </div>
 
-  <div class="card">
-    <b>Telegram Task</b>
-    <div class="meta" style="margin-bottom:12px;">Complete a task and earn &#8358;10. Rewards are held for 7 days, then added to your balance.</div>
-    <button class="btn" id="tagdsTaskBtn" onclick="tagdsTask()">Start Task</button>
-  </div>
 
 
 
@@ -379,37 +385,72 @@ function render() {
 }
 
 // ==========================================
-// TAGDS (ad-watch block and task block)
-// The server postback pays the reward; the app only starts the block and refreshes the balance.
+// WATCH ADS WATERFALL: TagDS, then Monetag, then Monetag popup, then Giga.
+// If a source has no ad, the next one is tried. 0.50 naira per ad, no daily limit.
+// TagDS and Monetag are paid by their server postbacks; Giga is claimed through the worker.
 // ==========================================
-let tagdsAdObj = null, tagdsTaskObj = null;
-const tagdsBusy = { ad: false, task: false };
-function tagdsRun(kind) {
+let tagdsAdObj = null, adsBusy = false;
+const AD_SOURCES = ['tagds', 'monetag', 'monetagpop', 'giga'];
+
+function adSource(name, uid) {
+  // resolves 'done' (watched), 'skip' (closed by the user, stop) or 'none' (no ad, try the next source)
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const timer = setTimeout(() => resolve('none'), 60000);
+    const finish = v => { clearTimeout(timer); resolve(v); };
+    const failed = () => finish(Date.now() - t0 > 4000 ? 'skip' : 'none'); // a quick failure means no ad; a late one means the user closed it
+    try {
+      if (name === 'tagds') {
+        if (typeof Tagds === 'undefined') return finish('none');
+        if (!tagdsAdObj) tagdsAdObj = Tagds.init({ blockId: "blk_cn_adwatch" });
+        tagdsAdObj.show().then((result) => {
+          if (result && result.done) finish('done');
+          else if (result && result.error) finish('none');
+          else finish('skip');
+        }).catch(() => finish('none'));
+      } else if (name === 'monetag') {
+        if (typeof show_12253468 !== 'function') return finish('none');
+        show_12253468({ ymid: uid + '_' + Date.now(), requestVar: 'watch_ad' }).then(() => finish('done')).catch(failed);
+      } else if (name === 'monetagpop') {
+        if (typeof show_12253468 !== 'function') return finish('none');
+        show_12253468({ type: 'pop', ymid: uid + '_pop_' + Date.now(), requestVar: 'click_to_earn' }).then(() => finish('done')).catch(failed);
+      } else if (name === 'giga') {
+        if (typeof window.showGiga !== 'function') return finish('none');
+        window.showGiga().then(() => finish('done')).catch(failed);
+      } else { finish('none'); }
+    } catch (e) { finish('none'); }
+  });
+}
+
+async function watchAd() {
   const uid = (me && me.uid) ? me.uid : UID;
   if (!uid || uid === '0') return toast('Please wait for your ID to load');
-  if (typeof Tagds === 'undefined') return toast('TagDS is not loaded. Close and reopen the app, then try again.');
-  if (tagdsBusy[kind]) return toast('Still loading. Please wait a moment.');
-  tagdsBusy[kind] = true;
-  // safety: never leave the button locked if TagDS does not answer
-  const unlock = () => { tagdsBusy[kind] = false; };
-  const timer = setTimeout(unlock, 30000);
-  const fail = e => { clearTimeout(timer); unlock(); toast('TagDS: ' + String((e && (e.message || e.reason || e.error)) || e || 'no answer').slice(0, 70)); };
+  if (adsBusy) return toast('Still loading. Please wait a moment.');
+  adsBusy = true;
+  const btn = $('adsBtn'); if (btn) btn.disabled = true;
   try {
-    let ad;
-    if (kind === 'ad') { if (!tagdsAdObj) tagdsAdObj = Tagds.init({ blockId: "blk_cn_adwatch" }); ad = tagdsAdObj; }
-    else { if (!tagdsTaskObj) tagdsTaskObj = Tagds.init({ blockId: "blk_cn_micro_task2" }); ad = tagdsTaskObj; }
-    call('/api/tagds/start', { kind: kind === 'ad' ? 'adwatch' : 'micro' }); // tells the server which block was opened (not awaited, so the tap still opens the ad)
-    ad.show().then((result) => {
-      if (result && result.done) {
-        toast(kind === 'ad' ? 'Ad watched! Your reward is on the way.' : 'Task submitted! Your reward is on the way.');
-        setTimeout(() => { refresh(); }, 4000);
-        setTimeout(() => { refresh(); }, 12000);
-      } else { console.log('TagDS result:', result); const msg = 'TagDS says: ' + String(JSON.stringify(result)).slice(0, 400); if (tg && tg.showAlert) { try { tg.showAlert(msg); } catch (e) { toast(msg.slice(0, 120)); } } else { toast(msg.slice(0, 120)); } }
-    }).catch(fail).finally(() => { clearTimeout(timer); unlock(); });
-  } catch (e) { fail(e); }
+    toast('Loading ad...');
+    for (const name of AD_SOURCES) {
+      const res = await adSource(name, uid);
+      if (res === 'done') {
+        if (name === 'giga') {
+          const r = await call('/api/giga-ad', {});
+          if (r.ok) toast('Ad watched! +' + N(r.amount));
+          else if (r.error === 'cooldown') toast('Please wait a few seconds before the next ad');
+          else toast('Could not credit the reward');
+          await refresh();
+        } else {
+          toast('Ad watched! Your reward is on the way.');
+          setTimeout(() => { refresh(); }, 4000);
+          setTimeout(() => { refresh(); }, 12000);
+        }
+        return;
+      }
+      if (res === 'skip') return toast('Ad closed before the end. No reward.');
+    }
+    toast('No ads available right now. Try again soon.');
+  } finally { adsBusy = false; if (btn) btn.disabled = false; }
 }
-function tagdsWatch() { tagdsRun('ad'); }
-function tagdsTask() { tagdsRun('task'); }
 
 // ==========================================
 // HIGH PAYING TASK (Golden Goose) card + instructions every 24 hours
@@ -510,6 +551,8 @@ function loadIframes() {
     
     $('offerwallapi-container').innerHTML = `<iframe src="https://offerwallapi.com/offerwall/07fd34e039b11023a1a08754c78bf480/${me.uid}" style="width:100%;height:700px;border:0;" scrolling="auto"></iframe>`;
     
+    $('cpalead-container').innerHTML = `<iframe sandbox='allow-popups allow-same-origin allow-scripts allow-forms allow-top-navigation-by-user-activation allow-popups-to-escape-sandbox' referrerpolicy='no-referrer' src='https://www.cdnflair.com/wall/2afWYr?subid=${me.uid}' style='width:100%; height:690px; border:none;' frameborder='0'></iframe>`;
+
     iframesLoaded = true;
 }
 
