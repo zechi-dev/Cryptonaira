@@ -9,6 +9,7 @@
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://publisher.tagds.net/sdk/v1/tagds.js"></script>
+<script src="https://app.barzha.com/task-widget.js"></script>
 <script src='//libtl.com/sdk.js' data-zone='12253468' data-sdk='show_12253468'></script>
 <script src="https://ad.gigapub.tech/script?id=9193"></script>
 
@@ -63,6 +64,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 #loader b{margin-top:24px;font-family:var(--serif);font-weight:400;font-size:34px;letter-spacing:9px;padding-left:9px}
 #loader p{color:var(--mute);font-size:12px;margin-top:8px}
 .bar{width:120px;height:1px;background:var(--hair);margin-top:28px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--gold);animation:fill 2s forwards}@keyframes fill{to{width:100%}}
+.admaster-title{font-size:13px}.admaster-text{color:var(--mute);font-size:12px;line-height:1.5;margin-top:4px}.admaster-button{width:100%;margin-top:12px;background:var(--gold);color:#16110A;padding:15px;border-radius:12px;font-weight:700;font-size:14px}
 .sec-title{font-family:var(--serif);font-size:20px;color:var(--gold);margin:24px 0 10px;border-bottom:1px solid var(--line);padding-bottom:8px;}
 </style>
 </head>
@@ -105,7 +107,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
 <section id="home" class="screen active">
   <div class="card">
-    <div class="label">Total balance</div>
+    <div class="label">Current balance</div>
     <div class="amount" id="balHome">&#8358;0.00</div>
     <div class="meta" id="payHint"></div>
     <div class="meta" id="pendingHome" style="color:var(--gold)"></div>
@@ -173,6 +175,27 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
     <button class="btn" id="linkniBtn" onclick="linkniStart()">Start Task</button>
   </div>
 
+  <div class="card">
+    <b>MGRAM Tasks</b>
+    <div class="meta" style="margin-bottom:4px;">Join Telegram channels and bots and earn &#8358;15 per task. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
+    <button class="btn" id="mgramLoadBtn" onclick="mgramLoad()">Get tasks</button>
+    <div id="mgramList"></div>
+    <button class="btn ghost" id="mgramCheckBtn" onclick="mgramCheck()" style="display:none">Check my tasks</button>
+  </div>
+
+  <div class="card">
+    <b>JoinGram Channels</b>
+    <div class="meta" style="margin-bottom:4px;">Join a channel and earn &#8358;15. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
+    <button class="btn" id="jgLoadBtn" onclick="jgStart()">Get a channel</button>
+    <div id="jgList"></div>
+  </div>
+
+  <div class="card">
+    <b>Telegram Tasks</b>
+    <div class="meta" style="margin-bottom:12px;">Join the channel shown and earn &#8358;10 (&#8358;5 now, &#8358;5 after 24 hours). Please stay subscribed.</div>
+    <div task-widget-id="70"></div>
+  </div>
+
 
 
 
@@ -216,7 +239,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 <section id="wallet" class="screen">
   <div class="h">Wallet</div><div class="sub" id="walletRule"></div>
   <div class="card">
-    <div class="label">Balance</div><div class="amount" id="balWallet" style="font-size:44px">&#8358;0.00</div><div class="meta" id="balUsd"></div><div class="meta" id="pendingWallet" style="color:var(--gold)"></div>
+    <div class="label">Current balance</div><div class="amount" id="balWallet" style="font-size:44px">&#8358;0.00</div><div class="meta" id="balUsd"></div><div class="meta" id="pendingWallet" style="color:var(--gold)"></div>
     <div class="label" style="margin-top:20px">Payout account</div>
     <label class="fl" for="bankSearch">Bank</label>
     <div class="pick">
@@ -351,8 +374,9 @@ function render() {
   lastBalance = bal;
 
   $('uidText').textContent = (me.username || 'User') + ' \u2022 ID ' + (me.uid || '-');
-  $('balHome').textContent = $('balWallet').textContent = N(bal);
-  $('balUsd').textContent = '\u2248 ' + USD(bal);
+  const currentBal = bal + (me.pending || 0);
+  $('balHome').textContent = $('balWallet').textContent = N(currentBal);
+  $('balUsd').textContent = '\u2248 ' + USD(currentBal);
   $('bar').style.width = Math.min(100, bal / CONFIG.MIN_PAYOUT * 100) + '%';
   $('payHint').textContent = bal >= CONFIG.MIN_PAYOUT ? 'You can request a payout.' : N(CONFIG.MIN_PAYOUT - bal) + ' more to reach the ' + N(CONFIG.MIN_PAYOUT) + ' minimum.';
   $('paydayHome').textContent = 'Next payout: ' + dayName + ' ' + next.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' at 12 PM WAT (' + days + (days === 1 ? ' day)' : ' days)');
@@ -373,7 +397,7 @@ function render() {
   (me.history || []).forEach(x => { const r = h('div', 'row'); r.appendChild(h('span', 'meta', String(x.reason || ''))); const st = x.status === 'rejected' ? ' no' : x.status === 'requested' ? '' : ' ok'; r.appendChild(h('span', 'badge' + st, ((x.delta || 0) >= 0 ? '+' : '') + N(x.delta))); hist.appendChild(r); });
   $('bellDot').classList.toggle('on', (me.unread || 0) > 0);
   const pend = me.pending || 0;
-  const pendTxt = pend > 0 ? 'Pending: ' + N(pend) + ' (added when the hold ends)' : '';
+  const pendTxt = 'Available: ' + N(bal) + (pend > 0 ? ' \u2022 Pending: ' + N(pend) + ' (added when the hold ends)' : '');
   $('pendingHome').textContent = pendTxt; $('pendingWallet').textContent = pendTxt;
   $('ggLeft').textContent = 'Tasks left today: ' + (me.gg_left === undefined ? 6 : me.gg_left) + ' of 6';
   $('linkniLeft').textContent = 'Tasks left today: ' + (me.linkni_left === undefined ? 10 : me.linkni_left) + ' of 10';
@@ -430,8 +454,13 @@ async function watchAd() {
   const btn = $('adsBtn'); if (btn) btn.disabled = true;
   try {
     toast('Loading ad...');
-    for (const name of AD_SOURCES) {
+    let startIdx = 0;
+    try { startIdx = (parseInt(localStorage.getItem('ad_rot_' + UID) || '0', 10) || 0) % AD_SOURCES.length; } catch (e) {}
+    const order = AD_SOURCES.slice(startIdx).concat(AD_SOURCES.slice(0, startIdx));
+    const saveNext = n => { try { localStorage.setItem('ad_rot_' + UID, String((AD_SOURCES.indexOf(n) + 1) % AD_SOURCES.length)); } catch (e) {} };
+    for (const name of order) {
       const res = await adSource(name, uid);
+      if (res === 'done' || res === 'skip') saveNext(name);
       if (res === 'done') {
         if (name === 'giga') {
           const r = await call('/api/giga-ad', {});
@@ -448,6 +477,7 @@ async function watchAd() {
       }
       if (res === 'skip') return toast('Ad closed before the end. No reward.');
     }
+    saveNext(order[0]);
     toast('No ads available right now. Try again soon.');
   } finally { adsBusy = false; if (btn) btn.disabled = false; }
 }
@@ -541,6 +571,114 @@ async function linkniStart() {
     else toast('Could not load a task. Try again');
   } finally { linkniBusy = false; }
 }
+
+// ==========================================
+// MGRAM, JOINGRAM and BARZHA task cards. The worker holds the API keys, checks completion and pays.
+// ==========================================
+function openAnyLink(link) {
+  if (/^https:\/\/t\.me\//.test(link) && tg && tg.openTelegramLink) { tg.openTelegramLink(link); }
+  else if (tg && tg.openLink) { tg.openLink(link); }
+  else { window.open(link, '_blank'); }
+}
+function showDetail(msg) {
+  if (tg && tg.showAlert) { try { tg.showAlert(String(msg).slice(0, 500)); return; } catch (e) {} }
+  toast(String(msg).slice(0, 120));
+}
+async function refreshQuiet() { quietCredit = true; try { await refresh(); } finally { quietCredit = false; } }
+
+// ----- MGRAM -----
+let mgramBusy = false;
+async function mgramLoad() {
+  if (mgramBusy) return;
+  const uid = (me && me.uid) ? me.uid : UID;
+  if (!uid || uid === '0') return toast('Please wait for your ID to load');
+  mgramBusy = true;
+  try {
+    toast('Finding tasks...');
+    const r = await call('/api/mgram/tasks', {});
+    const box = $('mgramList'); clear(box);
+    if (r.error) { return showDetail('MGRAM: ' + r.error + (r.detail ? ' ' + r.detail : '')); }
+    if (!(r.tasks || []).length) {
+      box.appendChild(h('div', 'meta', 'No tasks available right now. Try again later.')); $('mgramCheckBtn').style.display = 'none'; return;
+    }
+    r.tasks.forEach(t => {
+      const row = h('div', 'row'); row.style.display = 'block'; row.style.cursor = 'default';
+      row.appendChild(h('b', '', t.title || t.button_text || 'Task'));
+      const open = h('button', 'btn ghost', t.button_text || 'Open'); open.style.marginTop = '10px';
+      open.onclick = () => openAnyLink(t.link);
+      row.appendChild(open); box.appendChild(row);
+    });
+    $('mgramCheckBtn').style.display = 'block';
+  } finally { mgramBusy = false; }
+}
+async function mgramCheck() {
+  if (mgramBusy) return;
+  mgramBusy = true;
+  const btn = $('mgramCheckBtn'); btn.disabled = true;
+  try {
+    const r = await call('/api/mgram/check', {});
+    if (r.error) showDetail('MGRAM: ' + r.error);
+    else if (r.paid > 0) toast('Done! ' + N(r.paid) + ' is Pending and added in 72 hours');
+    else if (r.unknown) showDetail('MGRAM answered: ' + (r.detail || 'no detail'));
+    else toast('Not finished yet. Complete the tasks, then check again');
+    await refreshQuiet();
+  } finally { mgramBusy = false; btn.disabled = false; }
+}
+
+// ----- JOINGRAM -----
+let jgBusy = false, jgSession = '';
+async function jgStart() {
+  if (jgBusy) return;
+  const uid = (me && me.uid) ? me.uid : UID;
+  if (!uid || uid === '0') return toast('Please wait for your ID to load');
+  jgBusy = true;
+  try {
+    toast('Finding a channel...');
+    const r = await call('/api/joingram/start', {});
+    const box = $('jgList'); clear(box);
+    if (r.none) { box.appendChild(h('div', 'meta', 'No channels available right now. Try again later.')); return; }
+    if (r.error === 'limit') return toast('You have used your channels for today. Come back tomorrow');
+    if (r.error === 'wait') return toast('Please wait ' + (r.seconds || 20) + ' seconds');
+    if (r.error) return toast('Could not load a channel. Try again');
+    jgSession = r.sessionId;
+    r.channels.forEach(c => {
+      const row = h('div', 'row'); row.style.display = 'block'; row.style.cursor = 'default';
+      row.appendChild(h('b', '', c.title));
+      const open = h('button', 'btn ghost', 'Open channel'); open.style.marginTop = '10px';
+      open.onclick = () => openAnyLink(c.link);
+      row.appendChild(open); box.appendChild(row);
+    });
+    const v = h('button', 'btn', 'I joined, verify'); v.id = 'jgVerifyBtn'; v.onclick = jgVerify; box.appendChild(v);
+  } finally { jgBusy = false; }
+}
+async function jgVerify() {
+  if (jgBusy || !jgSession) return;
+  jgBusy = true;
+  const btn = $('jgVerifyBtn'); if (btn) btn.disabled = true;
+  try {
+    const r = await call('/api/joingram/verify', { sessionId: jgSession });
+    if (r.status === 'paid') { toast('Verified! ' + N(r.amount) + ' is Pending and added in 72 hours'); clear($('jgList')); jgSession = ''; }
+    else if (r.status === 'missing') toast('Join the channel first, then tap verify');
+    else if (r.status === 'expired') { toast('This channel expired. Get a new one'); clear($('jgList')); jgSession = ''; }
+    else if (r.status === 'already') { toast('This one is already done'); clear($('jgList')); jgSession = ''; }
+    else toast('Could not verify. Try again');
+    await refreshQuiet();
+  } finally { jgBusy = false; if (btn) btn.disabled = false; }
+}
+
+// ----- BARZHA (Barzha's own widget draws the task; a tap is paid once per task) -----
+document.addEventListener('click', async (e) => {
+  const b = e.target && e.target.closest ? e.target.closest('.admaster-button') : null;
+  if (!b) return;
+  const cid = b.getAttribute('sub-ad-campaign-id');
+  if (!cid) return;
+  const r = await call('/api/barzha/claim', { campaign: cid });
+  if (r.ok) toast('Task opened. ' + N(r.now) + ' added now, ' + N(r.later) + ' after 24 hours.');
+  else if (r.error === 'already') toast('You already got the reward for this one');
+  else if (r.error === 'limit') toast('You have used your Barzha tasks for today. Come back tomorrow');
+  else if (r.error === 'wait') toast('Please wait a few seconds before the next task');
+  await refreshQuiet();
+});
 
 // ==========================================
 // IFRAMES (Offerwallapi only)
@@ -696,6 +834,34 @@ document.addEventListener('visibilitychange', () => {
     }
   } catch (e) { console.error(e); }
 })();
+</script>
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        let taskWidgetElement = document.querySelector('[task-widget-id]');
+        let receiveTaskWidgetCallback = data => {
+            data.forEach(element => {
+                taskWidgetElement.innerHTML =
+                    `<p class="admaster-title"><strong>${element.title}</strong></p>
+                    <p class="admaster-text">${element.description}</p>
+                    <button type="button" class="admaster-button" sub-ad-campaign-id="${element.ad_subscription_campaign_id}">
+                    ${element.button_text}</button>`;
+            });
+            taskWidget.done();
+        };
+
+        let receiveTaskWidgetErrorCallback = error => {
+            console.log(error);
+        };
+
+        let taskWidgetId = taskWidgetElement.getAttribute('task-widget-id');
+
+        var taskWidget = new TaskWidget(70, {
+            receiveTaskWidgetCallback: receiveTaskWidgetCallback,
+            receiveTaskWidgetErrorCallback: receiveTaskWidgetErrorCallback
+        });
+
+        taskWidget.initWidget();
+    });
 </script>
 </body>
 </html>
