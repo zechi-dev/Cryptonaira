@@ -71,6 +71,22 @@ const MONETAG_REWARD = 0.5;           // naira per Monetag view (flat)
 const MONETAG_POP_GAP_SECONDS = 15;   // minimum seconds between paid Monetag popup views
 const GIGA_AD_REWARD = 0.5;           // naira per Giga ad
 const GIGA_AD_GAP_SECONDS = 15;       // minimum seconds between paid Giga ads (its ad code cannot send a postback)
+
+// Task networks (rewards are held as Pending, then added to the available balance)
+const MGRAM_API = 'https://api.mgram.biz';
+const MGRAM_REWARD = 15;           // naira per MGRAM task
+const MGRAM_HOLD_HOURS = 72;
+const MGRAM_DAILY_LIMIT = 10;      // tasks paid per user per UTC day
+const JOINGRAM_API = 'https://api.joingram.net';
+const JOINGRAM_REWARD = 15;        // naira per JoinGram session (1 channel)
+const JOINGRAM_HOLD_HOURS = 72;
+const JOINGRAM_DAILY_LIMIT = 10;   // sessions started per user per UTC day
+const JOINGRAM_GAP_SECONDS = 20;
+const BARZHA_NOW = 5;              // naira added to the balance when the user taps a Barzha task
+const BARZHA_LATER = 5;            // naira held for BARZHA_HOLD_HOURS
+const BARZHA_HOLD_HOURS = 24;
+const BARZHA_DAILY_LIMIT = 20;     // Barzha taps paid per user per UTC day
+const BARZHA_GAP_SECONDS = 20;
 // If Golden Goose sends one of these in `event`, the pending reward is cancelled
 const GG_CANCEL_EVENTS = ['reject','rejected','cancel','cancelled','canceled','declined','fraud','trash'];
 const GG_OFFERS = {
@@ -141,6 +157,11 @@ export default {
       if(url.pathname === '/api/channel/verify' && req.method === 'POST') return await userChannelVerify(req, env, cors);
       if(url.pathname === '/api/linkni/start' && req.method === 'POST') return await userLinkniStart(req, env, cors);
       if(url.pathname === '/api/giga-ad' && req.method === 'POST') return await userGigaAd(req, env, cors);
+      if(url.pathname === '/api/mgram/tasks' && req.method === 'POST') return await userMgramTasks(req, env, cors);
+      if(url.pathname === '/api/mgram/check' && req.method === 'POST') return await userMgramCheck(req, env, cors);
+      if(url.pathname === '/api/joingram/start' && req.method === 'POST') return await userJoingramStart(req, env, cors);
+      if(url.pathname === '/api/joingram/verify' && req.method === 'POST') return await userJoingramVerify(req, env, cors);
+      if(url.pathname === '/api/barzha/claim' && req.method === 'POST') return await userBarzhaClaim(req, env, cors);
 
       const admin = await authAdmin(req, env);
       if(url.pathname.startsWith('/admin/') && !admin) return Response.json({error:'auth'}, {status:401, headers:cors});
@@ -274,6 +295,150 @@ async function userGigaAd(req, env, cors){
   if(!ins.meta || ins.meta.changes === 0) return Response.json({error:'cooldown'}, {status:429, headers:cors});
   await env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+? WHERE telegram_id=?`).bind(GIGA_AD_REWARD, GIGA_AD_REWARD, uid).run();
   return Response.json({ok:true, amount: GIGA_AD_REWARD}, {headers:cors});
+}
+
+// ---------- shared helpers for the task networks ----------
+async function taskUser(req, env, cors){
+  const v = await authUser(req, env);
+  if(!v) return { err: Response.json({error:'auth'}, {status:401, headers:cors}) };
+  const u = await env.DB.prepare(`SELECT banned FROM users WHERE telegram_id=?`).bind(v.user.id).first();
+  if(!u) return { err: Response.json({error:'no_user'}, {status:404, headers:cors}) };
+  if(u.banned) return { err: Response.json({error:'banned'}, {status:403, headers:cors}) };
+  return { v, uid: v.user.id };
+}
+function addHold(env, uid, amount, source, code, ref, hours, note){
+  return env.DB.prepare(`INSERT INTO holds (owner_id, amount, source, offer_code, ref, release_at, note) VALUES (?,?,?,?,?, datetime('now', ?), ?)`).bind(uid, amount, source, code, ref, '+' + hours + ' hours', note || '').run();
+}
+async function mgramCall(env, path, body){
+  if(!env.MGRAM_API_KEY) return { error: 'MGRAM_API_KEY is not saved in Cloudflare' };
+  try {
+    const r = await fetch(MGRAM_API + path, { method:'POST', headers:{ 'Authorization': 'Bearer ' + env.MGRAM_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const raw = await r.text();
+    let json = null; try { json = JSON.parse(raw); } catch(e) {}
+    return { http: r.status, json, raw: raw.slice(0, 400) };
+  } catch(e) { return { error: 'network' }; }
+}
+
+// ---------- MGRAM: tasks are fetched here and checked here, so nothing is trusted from the app ----------
+async function userMgramTasks(req, env, cors){
+  const t = await taskUser(req, env, cors); if(t.err) return t.err;
+  const initData = (req.headers.get('Authorization') || '').slice(4);
+  const res = await mgramCall(env, '/tasks', { user_id: t.uid, init_data: initData });
+  if(res.error) return Response.json({error: res.error}, {headers:cors});
+  const data = res.json && res.json.data;
+  if(!data) return Response.json({error:'unexpected', detail: res.raw}, {headers:cors});
+  const list = Array.isArray(data.tasks) ? data.tasks : [];
+  const out = [];
+  for(const x of list){
+    const link = String(x.link || x.url || '');
+    const id = String(x.id === undefined ? '' : x.id).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 60);
+    if(!id || !link) continue;
+    await env.DB.prepare(`INSERT OR IGNORE INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, network) VALUES (?,?,?,?,?,?)`).bind('mg_' + t.uid + '_' + id, t.uid, 'mgram', MGRAM_REWARD, 'pending', 'MGRAM').run();
+    out.push({ id, title: String(x.title || x.name || ''), button_text: String(x.button_text || ''), link });
+  }
+  return Response.json({ tasks: out, skip: data.skip === true }, {headers:cors});
+}
+async function userMgramCheck(req, env, cors){
+  const t = await taskUser(req, env, cors); if(t.err) return t.err;
+  const initData = (req.headers.get('Authorization') || '').slice(4);
+  const res = await mgramCall(env, '/tasks/check', { user_id: t.uid, init_data: initData });
+  if(res.error) return Response.json({error: res.error}, {headers:cors});
+  const data = res.json && res.json.data;
+  if(!data) return Response.json({ paid: 0, unknown: true, detail: res.raw }, {headers:cors});
+  if(data.skip !== true) return Response.json({ paid: 0, skip: false }, {headers:cors});
+
+  // skip:true means every task was completed. Pay each task we showed this user once.
+  const done = await env.DB.prepare(`SELECT COUNT(*) c FROM clicks WHERE telegram_id=? AND network='MGRAM' AND status='credited' AND credited_at >= date('now')`).bind(t.uid).first();
+  let room = Math.max(0, MGRAM_DAILY_LIMIT - (done?.c || 0));
+  const rows = (await env.DB.prepare(`SELECT sub_id FROM clicks WHERE telegram_id=? AND network='MGRAM' AND status='pending' AND created_at > datetime('now','-1 day')`).bind(t.uid).all()).results || [];
+  let paid = 0;
+  for(const row of rows){
+    if(room <= 0) break;
+    const f = await env.DB.prepare(`UPDATE clicks SET status='credited', credited_at=datetime('now') WHERE sub_id=? AND status='pending'`).bind(row.sub_id).run();
+    if(!f.meta || f.meta.changes !== 1) continue;
+    try { await addHold(env, t.uid, MGRAM_REWARD, 'mgram', 'task', 'mgh_' + row.sub_id, MGRAM_HOLD_HOURS, ''); paid += MGRAM_REWARD; room--; }
+    catch(e) {}
+  }
+  return Response.json({ paid, skip: true }, {headers:cors});
+}
+
+// ---------- JoinGram: create a session, the user joins, then the worker confirms ----------
+async function userJoingramStart(req, env, cors){
+  const t = await taskUser(req, env, cors); if(t.err) return t.err;
+  if(!env.JOINGRAM_API_KEY) return Response.json({error:'not_configured'}, {status:503, headers:cors});
+  const day = await env.DB.prepare(`SELECT COUNT(*) c FROM clicks WHERE telegram_id=? AND network='JoinGram' AND created_at >= date('now')`).bind(t.uid).first();
+  if((day?.c || 0) >= JOINGRAM_DAILY_LIMIT) return Response.json({error:'limit'}, {status:429, headers:cors});
+  const recent = await env.DB.prepare(`SELECT 1 FROM clicks WHERE telegram_id=? AND network='JoinGram' AND created_at > datetime('now', ?)`).bind(t.uid, '-' + JOINGRAM_GAP_SECONDS + ' seconds').first();
+  if(recent) return Response.json({error:'wait', seconds: JOINGRAM_GAP_SECONDS}, {status:429, headers:cors});
+  let created;
+  try {
+    const r = await fetch(JOINGRAM_API + '/v1/provider/join-sessions', { method:'POST', headers:{ 'Authorization': 'Bearer ' + env.JOINGRAM_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ telegramId: t.uid, n: 1, clientPayload: 'cn' + crypto.randomUUID().replace(/-/g, '').slice(0, 12) }) });
+    created = await r.json();
+  } catch(e) { return Response.json({error:'network'}, {headers:cors}); }
+  if(created && created.reason) return Response.json({error: String(created.reason).slice(0, 40)}, {headers:cors});
+  const chans = (created && Array.isArray(created.channels)) ? created.channels : [];
+  if(created && created.allowed === true && !chans.length) return Response.json({none:true}, {headers:cors});
+  const sid = created && created.sessionId ? String(created.sessionId) : '';
+  if(!/^[A-Za-z0-9-]{10,64}$/.test(sid) || !chans.length) return Response.json({error:'bad_reply'}, {headers:cors});
+  await env.DB.prepare(`INSERT OR IGNORE INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, network) VALUES (?,?,?,?,?,?)`).bind('jg_' + sid, t.uid, 'joingram', JOINGRAM_REWARD, 'pending', 'JoinGram').run();
+  const channels = chans.map(c => ({ title: String(c.title || 'Channel'), link: c.username ? 'https://t.me/' + c.username : (c.inviteHash ? 'https://t.me/+' + c.inviteHash : '') })).filter(c => c.link);
+  return Response.json({ ok:true, sessionId: sid, channels, ttl: created.ttlMinutes || 30 }, {headers:cors});
+}
+async function userJoingramVerify(req, env, cors){
+  const t = await taskUser(req, env, cors); if(t.err) return t.err;
+  if(!env.JOINGRAM_API_KEY) return Response.json({error:'not_configured'}, {status:503, headers:cors});
+  const { sessionId } = await req.json().catch(() => ({}));
+  const sid = String(sessionId || '');
+  if(!/^[A-Za-z0-9-]{10,64}$/.test(sid)) return Response.json({error:'invalid'}, {status:400, headers:cors});
+  const row = await env.DB.prepare(`SELECT status FROM clicks WHERE sub_id=? AND telegram_id=? AND network='JoinGram'`).bind('jg_' + sid, t.uid).first();
+  if(!row) return Response.json({error:'not_found'}, {status:404, headers:cors});
+  if(row.status !== 'pending') return Response.json({status:'already'}, {headers:cors});
+  let res;
+  try {
+    const r = await fetch(JOINGRAM_API + '/v1/provider/join-sessions/' + sid + '/confirm', { method:'POST', headers:{ 'Authorization': 'Bearer ' + env.JOINGRAM_API_KEY } });
+    res = await r.json();
+  } catch(e) { return Response.json({status:'error'}, {headers:cors}); }
+  if(res && res.reason === 'JOIN_SESSION_EXPIRED'){
+    await env.DB.prepare(`UPDATE clicks SET status='expired' WHERE sub_id=? AND status='pending'`).bind('jg_' + sid).run();
+    return Response.json({status:'expired'}, {headers:cors});
+  }
+  if(res && res.allowed === true){
+    const f = await env.DB.prepare(`UPDATE clicks SET status='credited', credited_at=datetime('now') WHERE sub_id=? AND status='pending'`).bind('jg_' + sid).run();
+    if(!f.meta || f.meta.changes !== 1) return Response.json({status:'already'}, {headers:cors});
+    try { await addHold(env, t.uid, JOINGRAM_REWARD, 'joingram', 'join', 'jgh_' + sid, JOINGRAM_HOLD_HOURS, ''); } catch(e) {}
+    return Response.json({status:'paid', amount: JOINGRAM_REWARD}, {headers:cors});
+  }
+  if(res && Array.isArray(res.missingChannels)) return Response.json({status:'missing'}, {headers:cors});
+  return Response.json({status:'error'}, {headers:cors});
+}
+
+// ---------- Barzha: no postback exists, so a tap is paid once per task with a gap and a daily limit ----------
+async function userBarzhaClaim(req, env, cors){
+  const t = await taskUser(req, env, cors); if(t.err) return t.err;
+  const { campaign } = await req.json().catch(() => ({}));
+  const camp = String(campaign || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  if(!camp) return Response.json({error:'invalid'}, {status:400, headers:cors});
+  const key = 'bz_' + t.uid + '_' + camp;
+  let ins;
+  try {
+    ins = await env.DB.prepare(
+      `INSERT INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, network)
+       SELECT ?,?,?,?,?,?
+       WHERE (SELECT COUNT(*) FROM clicks WHERE telegram_id=? AND network='Barzha' AND created_at >= date('now')) < ?
+         AND NOT EXISTS (SELECT 1 FROM clicks WHERE telegram_id=? AND network='Barzha' AND created_at > datetime('now', ?))`
+    ).bind(key, t.uid, camp, BARZHA_NOW + BARZHA_LATER, 'credited', 'Barzha', t.uid, BARZHA_DAILY_LIMIT, t.uid, '-' + BARZHA_GAP_SECONDS + ' seconds').run();
+  } catch(e) { return Response.json({error:'already'}, {status:409, headers:cors}); }
+  if(!ins.meta || ins.meta.changes === 0){
+    const c = await env.DB.prepare(`SELECT COUNT(*) c FROM clicks WHERE telegram_id=? AND network='Barzha' AND created_at >= date('now')`).bind(t.uid).first();
+    return Response.json({error: (c?.c || 0) >= BARZHA_DAILY_LIMIT ? 'limit' : 'wait'}, {status:429, headers:cors});
+  }
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+?, tasks_done=tasks_done+1 WHERE telegram_id=?`).bind(BARZHA_NOW, BARZHA_NOW, t.uid),
+    env.DB.prepare(`INSERT INTO ledger (owner_id,delta,reason,ref,network) VALUES (?,?,?,?,?)`).bind(t.uid, BARZHA_NOW, 'barzha_task', key, 'Barzha')
+  ]);
+  try { await addHold(env, t.uid, BARZHA_LATER, 'barzha', camp, 'bzh_' + t.uid + '_' + camp, BARZHA_HOLD_HOURS, ''); } catch(e) {}
+  await checkReferralActivation(env, t.uid);
+  return Response.json({ok:true, now: BARZHA_NOW, later: BARZHA_LATER}, {headers:cors});
 }
 
 async function userLinkniStart(req, env, cors){
