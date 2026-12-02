@@ -9,7 +9,8 @@
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://publisher.tagds.net/sdk/v1/tagds.js"></script>
-<script src="https://app.barzha.com/task-widget.js"></script>
+<link rel="stylesheet" href="https://app.barzha.com/admaster.css">
+<script src="https://app.barzha.com/admaster-callback.js"></script>
 <script src='//libtl.com/sdk.js' data-zone='12253468' data-sdk='show_12253468'></script>
 <script src="https://ad.gigapub.tech/script?id=9193"></script>
 
@@ -64,7 +65,6 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 #loader b{margin-top:24px;font-family:var(--serif);font-weight:400;font-size:34px;letter-spacing:9px;padding-left:9px}
 #loader p{color:var(--mute);font-size:12px;margin-top:8px}
 .bar{width:120px;height:1px;background:var(--hair);margin-top:28px;overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--gold);animation:fill 2s forwards}@keyframes fill{to{width:100%}}
-.admaster-title{font-size:13px}.admaster-text{color:var(--mute);font-size:12px;line-height:1.5;margin-top:4px}.admaster-button{width:100%;margin-top:12px;background:var(--gold);color:#16110A;padding:15px;border-radius:12px;font-weight:700;font-size:14px}
 .sec-title{font-family:var(--serif);font-size:20px;color:var(--gold);margin:24px 0 10px;border-bottom:1px solid var(--line);padding-bottom:8px;}
 </style>
 </head>
@@ -177,7 +177,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
   <div class="card">
     <b>MGRAM Tasks</b>
-    <div class="meta" style="margin-bottom:4px;">Join Telegram channels and bots and earn &#8358;15 per task. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
+    <div class="meta" style="margin-bottom:4px;">Join Telegram channels and bots and earn &#8358;8 per task. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
     <button class="btn" id="mgramLoadBtn" onclick="mgramLoad()">Get tasks</button>
     <div id="mgramList"></div>
     <button class="btn ghost" id="mgramCheckBtn" onclick="mgramCheck()" style="display:none">Check my tasks</button>
@@ -185,15 +185,14 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
   <div class="card">
     <b>JoinGram Channels</b>
-    <div class="meta" style="margin-bottom:4px;">Join a channel and earn &#8358;15. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
+    <div class="meta" style="margin-bottom:4px;">Join a channel and earn &#8358;8. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
     <button class="btn" id="jgLoadBtn" onclick="jgStart()">Get a channel</button>
     <div id="jgList"></div>
   </div>
 
   <div class="card">
-    <b>Telegram Tasks</b>
-    <div class="meta" style="margin-bottom:12px;">Join the channel shown and earn &#8358;10 (&#8358;5 now, &#8358;5 after 24 hours). Please stay subscribed.</div>
-    <div task-widget-id="70"></div>
+    <b>Sponsored</b>
+    <div id="widget-id-87"></div>
   </div>
 
 
@@ -573,7 +572,7 @@ async function linkniStart() {
 }
 
 // ==========================================
-// MGRAM, JOINGRAM and BARZHA task cards. The worker holds the API keys, checks completion and pays.
+// MGRAM and JOINGRAM task cards. The worker holds the API keys, checks completion and pays.
 // ==========================================
 function openAnyLink(link) {
   if (/^https:\/\/t\.me\//.test(link) && tg && tg.openTelegramLink) { tg.openTelegramLink(link); }
@@ -665,20 +664,6 @@ async function jgVerify() {
     await refreshQuiet();
   } finally { jgBusy = false; if (btn) btn.disabled = false; }
 }
-
-// ----- BARZHA (Barzha's own widget draws the task; a tap is paid once per task) -----
-document.addEventListener('click', async (e) => {
-  const b = e.target && e.target.closest ? e.target.closest('.admaster-button') : null;
-  if (!b) return;
-  const cid = b.getAttribute('sub-ad-campaign-id');
-  if (!cid) return;
-  const r = await call('/api/barzha/claim', { campaign: cid });
-  if (r.ok) toast('Task opened. ' + N(r.now) + ' added now, ' + N(r.later) + ' after 24 hours.');
-  else if (r.error === 'already') toast('You already got the reward for this one');
-  else if (r.error === 'limit') toast('You have used your Barzha tasks for today. Come back tomorrow');
-  else if (r.error === 'wait') toast('Please wait a few seconds before the next task');
-  await refreshQuiet();
-});
 
 // ==========================================
 // IFRAMES (Offerwallapi only)
@@ -836,32 +821,15 @@ document.addEventListener('visibilitychange', () => {
 })();
 </script>
 <script>
-    document.addEventListener('DOMContentLoaded', function () {
-        let taskWidgetElement = document.querySelector('[task-widget-id]');
-        let receiveTaskWidgetCallback = data => {
-            data.forEach(element => {
-                taskWidgetElement.innerHTML =
-                    `<p class="admaster-title"><strong>${element.title}</strong></p>
-                    <p class="admaster-text">${element.description}</p>
-                    <button type="button" class="admaster-button" sub-ad-campaign-id="${element.ad_subscription_campaign_id}">
-                    ${element.button_text}</button>`;
-            });
-            taskWidget.done();
-        };
-
-        let receiveTaskWidgetErrorCallback = error => {
-            console.log(error);
-        };
-
-        let taskWidgetId = taskWidgetElement.getAttribute('task-widget-id');
-
-        var taskWidget = new TaskWidget(70, {
-            receiveTaskWidgetCallback: receiveTaskWidgetCallback,
-            receiveTaskWidgetErrorCallback: receiveTaskWidgetErrorCallback
-        });
-
-        taskWidget.initWidget();
-    });
+ document.addEventListener('DOMContentLoaded', () => {
+  var onAdsNotFound = (error) => {
+    console.log(error);
+  }
+  let widgetInstance = new AdMaster(87, {
+    onAdsNotFound: onAdsNotFound
+  });
+  widgetInstance.initWidget();
+ });
 </script>
 </body>
 </html>
