@@ -74,19 +74,14 @@ const GIGA_AD_GAP_SECONDS = 15;       // minimum seconds between paid Giga ads (
 
 // Task networks (rewards are held as Pending, then added to the available balance)
 const MGRAM_API = 'https://api.mgram.biz';
-const MGRAM_REWARD = 15;           // naira per MGRAM task
+const MGRAM_REWARD = 8;            // naira per MGRAM task
 const MGRAM_HOLD_HOURS = 72;
 const MGRAM_DAILY_LIMIT = 10;      // tasks paid per user per UTC day
 const JOINGRAM_API = 'https://api.joingram.net';
-const JOINGRAM_REWARD = 15;        // naira per JoinGram session (1 channel)
+const JOINGRAM_REWARD = 8;         // naira per JoinGram session (1 channel)
 const JOINGRAM_HOLD_HOURS = 72;
 const JOINGRAM_DAILY_LIMIT = 10;   // sessions started per user per UTC day
 const JOINGRAM_GAP_SECONDS = 20;
-const BARZHA_NOW = 5;              // naira added to the balance when the user taps a Barzha task
-const BARZHA_LATER = 5;            // naira held for BARZHA_HOLD_HOURS
-const BARZHA_HOLD_HOURS = 24;
-const BARZHA_DAILY_LIMIT = 20;     // Barzha taps paid per user per UTC day
-const BARZHA_GAP_SECONDS = 20;
 // If Golden Goose sends one of these in `event`, the pending reward is cancelled
 const GG_CANCEL_EVENTS = ['reject','rejected','cancel','cancelled','canceled','declined','fraud','trash'];
 const GG_OFFERS = {
@@ -161,7 +156,6 @@ export default {
       if(url.pathname === '/api/mgram/check' && req.method === 'POST') return await userMgramCheck(req, env, cors);
       if(url.pathname === '/api/joingram/start' && req.method === 'POST') return await userJoingramStart(req, env, cors);
       if(url.pathname === '/api/joingram/verify' && req.method === 'POST') return await userJoingramVerify(req, env, cors);
-      if(url.pathname === '/api/barzha/claim' && req.method === 'POST') return await userBarzhaClaim(req, env, cors);
 
       const admin = await authAdmin(req, env);
       if(url.pathname.startsWith('/admin/') && !admin) return Response.json({error:'auth'}, {status:401, headers:cors});
@@ -410,35 +404,6 @@ async function userJoingramVerify(req, env, cors){
   }
   if(res && Array.isArray(res.missingChannels)) return Response.json({status:'missing'}, {headers:cors});
   return Response.json({status:'error'}, {headers:cors});
-}
-
-// ---------- Barzha: no postback exists, so a tap is paid once per task with a gap and a daily limit ----------
-async function userBarzhaClaim(req, env, cors){
-  const t = await taskUser(req, env, cors); if(t.err) return t.err;
-  const { campaign } = await req.json().catch(() => ({}));
-  const camp = String(campaign || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
-  if(!camp) return Response.json({error:'invalid'}, {status:400, headers:cors});
-  const key = 'bz_' + t.uid + '_' + camp;
-  let ins;
-  try {
-    ins = await env.DB.prepare(
-      `INSERT INTO clicks (sub_id, telegram_id, offer_id, payout_ngn, status, network)
-       SELECT ?,?,?,?,?,?
-       WHERE (SELECT COUNT(*) FROM clicks WHERE telegram_id=? AND network='Barzha' AND created_at >= date('now')) < ?
-         AND NOT EXISTS (SELECT 1 FROM clicks WHERE telegram_id=? AND network='Barzha' AND created_at > datetime('now', ?))`
-    ).bind(key, t.uid, camp, BARZHA_NOW + BARZHA_LATER, 'credited', 'Barzha', t.uid, BARZHA_DAILY_LIMIT, t.uid, '-' + BARZHA_GAP_SECONDS + ' seconds').run();
-  } catch(e) { return Response.json({error:'already'}, {status:409, headers:cors}); }
-  if(!ins.meta || ins.meta.changes === 0){
-    const c = await env.DB.prepare(`SELECT COUNT(*) c FROM clicks WHERE telegram_id=? AND network='Barzha' AND created_at >= date('now')`).bind(t.uid).first();
-    return Response.json({error: (c?.c || 0) >= BARZHA_DAILY_LIMIT ? 'limit' : 'wait'}, {status:429, headers:cors});
-  }
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+?, tasks_done=tasks_done+1 WHERE telegram_id=?`).bind(BARZHA_NOW, BARZHA_NOW, t.uid),
-    env.DB.prepare(`INSERT INTO ledger (owner_id,delta,reason,ref,network) VALUES (?,?,?,?,?)`).bind(t.uid, BARZHA_NOW, 'barzha_task', key, 'Barzha')
-  ]);
-  try { await addHold(env, t.uid, BARZHA_LATER, 'barzha', camp, 'bzh_' + t.uid + '_' + camp, BARZHA_HOLD_HOURS, ''); } catch(e) {}
-  await checkReferralActivation(env, t.uid);
-  return Response.json({ok:true, now: BARZHA_NOW, later: BARZHA_LATER}, {headers:cors});
 }
 
 async function userLinkniStart(req, env, cors){
