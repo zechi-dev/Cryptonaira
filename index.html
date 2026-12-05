@@ -9,6 +9,7 @@
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://publisher.tagds.net/sdk/v1/tagds.js"></script>
+<script src="https://api.cleanads.ai/sdk/v1.js"></script>
 <link rel="stylesheet" href="https://app.barzha.com/admaster.css">
 <script src="https://app.barzha.com/admaster-callback.js"></script>
 <script src='//libtl.com/sdk.js' data-zone='12253468' data-sdk='show_12253468'></script>
@@ -185,7 +186,7 @@ button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
 
   <div class="card">
     <b>JoinGram Channels</b>
-    <div class="meta" style="margin-bottom:4px;">Join a channel and earn &#8358;8. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
+    <div class="meta" style="margin-bottom:4px;">Join a channel and earn &#8358;1. Held for 72 hours, then added to your balance. Please stay subscribed.</div>
     <button class="btn" id="jgLoadBtn" onclick="jgStart()">Get a channel</button>
     <div id="jgList"></div>
   </div>
@@ -408,12 +409,12 @@ function render() {
 }
 
 // ==========================================
-// WATCH ADS WATERFALL: TagDS, then Monetag, then Monetag popup, then Giga.
+// WATCH ADS WATERFALL (takes turns): TagDS, Monetag, Monetag popup, Giga, CleanAds.
 // If a source has no ad, the next one is tried. 0.50 naira per ad, no daily limit.
 // TagDS and Monetag are paid by their server postbacks; Giga is claimed through the worker.
 // ==========================================
-let tagdsAdObj = null, adsBusy = false;
-const AD_SOURCES = ['tagds', 'monetag', 'monetagpop', 'giga'];
+let tagdsAdObj = null, cleanAdsObj = null, adsBusy = false;
+const AD_SOURCES = ['tagds', 'monetag', 'monetagpop', 'giga', 'cleanads'];
 
 function adSource(name, uid) {
   // resolves 'done' (watched), 'skip' (closed by the user, stop) or 'none' (no ad, try the next source)
@@ -440,6 +441,10 @@ function adSource(name, uid) {
       } else if (name === 'giga') {
         if (typeof window.showGiga !== 'function') return finish('none');
         window.showGiga().then(() => finish('done')).catch(failed);
+      } else if (name === 'cleanads') {
+        if (typeof CleanAds === 'undefined') return finish('none');
+        if (!cleanAdsObj) cleanAdsObj = CleanAds.init({ placementId: "pl_mSapyRUwMXgO", userId: uid, test: false });
+        cleanAdsObj.show().then(() => finish('done')).catch((e) => finish(e && e.reason === 'closed_early' ? 'skip' : 'none'));
       } else { finish('none'); }
     } catch (e) { finish('none'); }
   });
