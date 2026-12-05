@@ -71,6 +71,7 @@ const MONETAG_REWARD = 0.5;           // naira per Monetag view (flat)
 const MONETAG_POP_GAP_SECONDS = 15;   // minimum seconds between paid Monetag popup views
 const GIGA_AD_REWARD = 0.5;           // naira per Giga ad
 const GIGA_AD_GAP_SECONDS = 15;       // minimum seconds between paid Giga ads (its ad code cannot send a postback)
+const CLEANADS_REWARD = 0.7;          // naira per CleanAds rewarded ad (flat, no daily limit)
 
 // Task networks (rewards are held as Pending, then added to the available balance)
 const MGRAM_API = 'https://api.mgram.biz';
@@ -78,7 +79,7 @@ const MGRAM_REWARD = 8;            // naira per MGRAM task
 const MGRAM_HOLD_HOURS = 72;
 const MGRAM_DAILY_LIMIT = 10;      // tasks paid per user per UTC day
 const JOINGRAM_API = 'https://api.joingram.net';
-const JOINGRAM_REWARD = 8;         // naira per JoinGram session (1 channel)
+const JOINGRAM_REWARD = 1;         // naira per JoinGram session (1 channel)
 const JOINGRAM_HOLD_HOURS = 72;
 const JOINGRAM_DAILY_LIMIT = 10;   // sessions started per user per UTC day
 const JOINGRAM_GAP_SECONDS = 20;
@@ -639,6 +640,41 @@ async function postback(req, env){
   safeParams.delete('secret');
   const safeQuery = '?' + safeParams.toString();
   const log = status => env.DB.prepare(`INSERT INTO postback_log (query,ip,status) VALUES (?,?,?)`).bind(safeQuery, ip, status).run();
+
+  // CLEANADS reward callback (GET). CleanAds adds imp_id, placement_id, user_id, ts, user_verified and sig itself.
+  if (url.searchParams.has('imp_id') && url.searchParams.has('placement_id') && url.searchParams.has('sig')) {
+    const secret = env.CLEANADS_CALLBACK_SECRET;
+    if (!secret) { await log('cleanads_no_secret'); return new Response('server not configured', {status:503}); }
+    const impId = String(url.searchParams.get('imp_id') || '');
+    const userIdRaw = String(url.searchParams.get('user_id') || '');
+    const ts = String(url.searchParams.get('ts') || '');
+    const sig = String(url.searchParams.get('sig') || '').toLowerCase();
+    if (!impId || !ts || !sig) { await log('cleanads_missing_params'); return new Response('missing params', {status:400}); }
+    const expected = await signStr(secret, impId + ':' + userIdRaw + ':' + ts);
+    let diff = expected.length ^ sig.length;
+    for (let k = 0; k < expected.length && k < sig.length; k++) diff |= expected.charCodeAt(k) ^ sig.charCodeAt(k);
+    if (diff !== 0) { await log('cleanads_bad_sig'); return new Response('bad signature', {status:403}); }
+    if (Math.abs(Date.now() / 1000 - Number(ts)) > 3600) { await log('cleanads_stale'); return new Response('stale', {status:403}); }
+    if (url.searchParams.get('user_verified') !== '1') { await log('cleanads_not_verified'); return new Response('ok'); }
+    if (!/^\d+$/.test(userIdRaw)) { await log('cleanads_bad_user'); return new Response('ok'); }
+    const caid = parseInt(userIdRaw, 10);
+    const causer = await env.DB.prepare(`SELECT banned FROM users WHERE telegram_id=?`).bind(caid).first();
+    if (!causer) { await log('cleanads_no_user'); return new Response('ok'); }
+    if (causer.banned) { await log('cleanads_banned'); return new Response('ok'); }
+    const caref = 'ca_' + impId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
+    let cains;
+    try {
+      cains = await env.DB.prepare(
+        `INSERT INTO ledger (owner_id,delta,reason,ref,network)
+         SELECT ?,?,?,?,?
+         WHERE NOT EXISTS (SELECT 1 FROM ledger WHERE reason='cleanads_ad' AND ref=?)`
+      ).bind(caid, CLEANADS_REWARD, 'cleanads_ad', caref, 'CleanAds', caref).run();
+    } catch (e) { await log('cleanads_error'); return new Response('ok'); }
+    if (!cains.meta || cains.meta.changes === 0) { await log('cleanads_dup'); return new Response('ok'); }
+    await env.DB.prepare(`UPDATE users SET balance=balance+?, earned_total=earned_total+? WHERE telegram_id=?`).bind(CLEANADS_REWARD, CLEANADS_REWARD, caid).run();
+    await log('cleanads_credited');
+    return new Response('ok');
+  }
 
   // 1. TEST PING (matches param names only, not any text in the URL)
   if (url.searchParams.has('test') || url.searchParams.has('test_user') || url.searchParams.get('debug') === '1') {
